@@ -24,6 +24,27 @@ func ShouldHonorClusterTLSProfile(tlsAdherence configv1.TLSAdherencePolicy) bool
 	}
 }
 
+// FilterTLSGroupsForFIPS returns the groups approved by library-go for the
+// current Go FIPS mode and the groups it excluded. When FIPS mode is disabled,
+// it returns the input groups unchanged.
+func FilterTLSGroupsForFIPS(groups []configv1.TLSGroup) (approved, excluded []configv1.TLSGroup) {
+	if len(groups) == 0 || !crypto.IsFIPSEnabled() {
+		return groups, nil
+	}
+
+	approved = crypto.FIPSApprovedTLSGroups(groups)
+	approvedSet := make(map[configv1.TLSGroup]struct{}, len(approved))
+	for _, group := range approved {
+		approvedSet[group] = struct{}{}
+	}
+	for _, group := range groups {
+		if _, ok := approvedSet[group]; !ok {
+			excluded = append(excluded, group)
+		}
+	}
+	return approved, excluded
+}
+
 // tlsVersionToApacheSSLProtocol maps a TLS minimum version to an Apache SSLProtocol directive value.
 // The directive enables all TLS versions from the minimum up through TLS 1.3.
 func tlsVersionToApacheSSLProtocol(minVersion configv1.TLSProtocolVersion) string {
@@ -59,6 +80,7 @@ func splitCiphers(ciphers []string) (tls12, tls13 []string) {
 // (requires OpenSSL >= 3.5).
 // Returns the curve string and any unrecognized group names that were filtered out.
 func tlsGroupsToOpenSSLCurves(groups []configv1.TLSGroup) (string, []string) {
+	groups, _ = FilterTLSGroupsForFIPS(groups)
 	var supported []string
 	var unsupported []string
 	for _, g := range groups {
@@ -97,6 +119,7 @@ var tlsGroupToGoName = map[configv1.TLSGroup]string{
 // Groups not supported by Go's crypto/tls are filtered out.
 // Returns the Go names and any unsupported group names that were filtered out.
 func tlsGroupsToGoNames(groups []configv1.TLSGroup) ([]string, []string) {
+	groups, _ = FilterTLSGroupsForFIPS(groups)
 	var names []string
 	var unsupported []string
 	for _, g := range groups {
@@ -116,6 +139,10 @@ func tlsGroupsToGoNames(groups []configv1.TLSGroup) ([]string, []string) {
 func LogUnsupportedTLSGroups(groups []configv1.TLSGroup) {
 	if len(groups) == 0 {
 		return
+	}
+	groups, excludedByFIPS := FilterTLSGroupsForFIPS(groups)
+	if len(excludedByFIPS) > 0 {
+		klog.Infof("TLS profile contains groups excluded in FIPS mode: %v", excludedByFIPS)
 	}
 	_, unsupportedOpenSSL := tlsGroupsToOpenSSLCurves(groups)
 	if len(unsupportedOpenSSL) > 0 {
