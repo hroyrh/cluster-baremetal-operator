@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/tls"
 	"flag"
+	"fmt"
 	"os"
 	"time"
 
@@ -123,28 +124,11 @@ func main() {
 
 	// Only apply the TLS profile to the webhook and metrics servers when adherence is enforced.
 	if provisioning.ShouldHonorClusterTLSProfile(tlsAdherencePolicy) {
-		tlsProfileForServers := tlsProfileSpec
-		filteredGroups, fipsExcludedGroups := provisioning.FilterTLSGroupsForFIPS(tlsProfileSpec.Groups)
-		tlsProfileForServers.Groups = filteredGroups
-		if len(fipsExcludedGroups) > 0 {
-			klog.Infof("TLS profile contains groups excluded in FIPS mode: %v", fipsExcludedGroups)
-		}
-
-		curvePreferences, unsupportedGroups := libgocrypto.TLSGroupsToCurveIDs(tlsProfileForServers.Groups)
-		if len(tlsProfileForServers.Groups) > 0 && len(curvePreferences) == 0 {
-			klog.Errorf("TLS profile groups cannot be applied to the webhook and metrics servers: %v", unsupportedGroups)
+		webhookTLSOpts, err = tlsProfileOptions(tlsProfileSpec)
+		if err != nil {
+			klog.ErrorS(err, "unable to create TLS configuration from APIServer TLS profile")
 			os.Exit(1)
 		}
-
-		tlsConfig, unsupportedTLSSettings, tlsConfigErr := utiltls.NewTLSConfigFromProfile(tlsProfileForServers)
-		if tlsConfigErr != nil {
-			klog.ErrorS(tlsConfigErr, "unable to create TLS configuration from APIServer TLS profile")
-			os.Exit(1)
-		}
-		if len(unsupportedTLSSettings) > 0 {
-			klog.Infof("TLS configuration contains unsupported ciphers or groups that will be ignored: %v", unsupportedTLSSettings)
-		}
-		webhookTLSOpts = append(webhookTLSOpts, tlsConfig)
 		klog.Info("Applying cluster TLS profile to webhook and metrics servers")
 	} else {
 		klog.Info("Cluster TLS adherence does not require enforcement, using defaults")
@@ -328,4 +312,28 @@ func main() {
 		klog.ErrorS(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+func tlsProfileOptions(tlsProfileSpec osconfigv1.TLSProfileSpec) ([]func(*tls.Config), error) {
+	tlsProfileForServers := tlsProfileSpec
+	filteredGroups, fipsExcludedGroups := provisioning.FilterTLSGroupsForFIPS(tlsProfileSpec.Groups)
+	tlsProfileForServers.Groups = filteredGroups
+	if len(fipsExcludedGroups) > 0 {
+		klog.Infof("TLS profile contains groups excluded in FIPS mode: %v", fipsExcludedGroups)
+	}
+
+	curvePreferences, unsupportedGroups := libgocrypto.TLSGroupsToCurveIDs(tlsProfileForServers.Groups)
+	if len(tlsProfileForServers.Groups) > 0 && len(curvePreferences) == 0 {
+		return nil, fmt.Errorf("TLS profile groups cannot be applied to the webhook and metrics servers: %v", unsupportedGroups)
+	}
+
+	tlsConfig, unsupportedTLSSettings, err := utiltls.NewTLSConfigFromProfile(tlsProfileForServers)
+	if err != nil {
+		return nil, err
+	}
+	if len(unsupportedTLSSettings) > 0 {
+		klog.Infof("TLS configuration contains unsupported ciphers or groups that will be ignored: %v", unsupportedTLSSettings)
+	}
+
+	return []func(*tls.Config){tlsConfig}, nil
 }
